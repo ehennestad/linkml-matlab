@@ -1,0 +1,89 @@
+id: https://example.org/personinfo
+name: personinfo
+version: 0.1.0
+description: Small test schema exercising inheritance, enums, multivalued and class-range slots.
+prefixes:
+  linkml: https://w3id.org/linkml/
+  personinfo: https://example.org/personinfo/
+default_prefix: personinfo
+default_range: string
+imports:
+  - linkml:types
+
+classes:
+  NamedThing:
+    abstract: true
+    description: A generic grouping for any identifiable entity.
+    slots:
+      - id
+      - name
+
+  Person:
+    is_a: NamedThing
+    description: A person, living or dead.
+    slots:
+      - age
+      - email
+      - birth_date
+      - status
+      - aliases
+      - current_address
+      - pets
+
+  Pet:
+    is_a: NamedThing
+    description: A domesticated animal kept by a person.
+    slots:
+      - species
+
+  Address:
+    description: A postal address.
+    slots:
+      - street
+      - city
+
+slots:
+  id:
+    identifier: true
+    description: A unique identifier.
+  name:
+    required: true
+    description: The primary label of the entity.
+  age:
+    range: integer
+    minimum_value: 0
+    maximum_value: 200
+    description: Age in years.
+  email:
+    pattern: "\\S+@\\S+\\.\\S+"
+    description: Contact email address.
+  birth_date:
+    range: date
+  status:
+    range: PersonStatus
+  aliases:
+    multivalued: true
+    description: Alternative names.
+  current_address:
+    range: Address
+    inlined: true
+  pets:
+    range: Pet
+    multivalued: true
+    inlined: true
+    inlined_as_list: true
+  species:
+    description: The species of the pet.
+  street: {}
+  city: {}
+
+enums:
+  PersonStatus:
+    description: Vital status of a person.
+    permissible_values:
+      ALIVE:
+        description: The person is alive.
+      DEAD:
+        description: The person is dead.
+      not known:
+        description: The status is not known.

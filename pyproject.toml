@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "linkml-matlab"
+version = "0.1.0"
+description = "Generate MATLAB classes (classdef) from LinkML schemas"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [
+    { name = "Eivind Hennestad", email = "ehennestad@gmail.com" },
+]
+requires-python = ">=3.9"
+keywords = ["linkml", "matlab", "code-generation", "data-modeling"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+]
+dependencies = [
+    "linkml>=1.7",
+    "linkml-runtime>=1.7",
+    "click>=8.0",
+    "jinja2>=3.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+]
+
+[project.scripts]
+gen-matlab = "linkml_matlab.cli:cli"
+
+[project.urls]
+Homepage = "https://github.com/ehennestad/linkml-matlab"
+Repository = "https://github.com/ehennestad/linkml-matlab"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/linkml_matlab"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

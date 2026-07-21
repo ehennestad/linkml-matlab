@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+
+# MATLAB
+*.asv
+*.mex*
+slprj/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/

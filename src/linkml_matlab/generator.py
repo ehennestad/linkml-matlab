@@ -1,0 +1,356 @@
+"""MATLAB class generator for LinkML schemas.
+
+Generates a MATLAB namespace (package) folder ``+<namespace>/`` containing:
+
+* one ``classdef`` file per LinkML class (inheriting along ``is_a``),
+* one enumeration classdef per LinkML enum (with the original permissible-
+  value text preserved on a ``Text`` property),
+* an embedded copy of the linkml-matlab runtime under
+  ``+<namespace>/+runtime/`` so generated code has **no** external MATLAB
+  dependencies,
+* a ``generationInfo()`` provenance function.
+
+Target: MATLAB R2021a or newer.
+"""
+
+from __future__ import annotations
+
+import datetime
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from linkml.utils.generator import Generator
+from linkml_runtime.linkml_model.meta import (
+    ClassDefinition,
+    EnumDefinition,
+    SlotDefinition,
+)
+from linkml_runtime.utils.formatutils import camelcase, underscore
+
+__version__ = "0.1.0"
+
+THIS_DIR = Path(__file__).parent
+TEMPLATE_DIR = THIS_DIR / "templates"
+RUNTIME_DIR = THIS_DIR / "runtime" / "+linkml_runtime"
+
+# Token used by the runtime source files; rewritten on embed.
+RUNTIME_TOKEN = "linkml_runtime."
+
+# Mapping from LinkML builtin type *bases* to MATLAB types.
+# (Resolved via the type's `base` after walking `typeof` chains.)
+BASE_TYPE_MAP = {
+    "str": "string",
+    "int": "int64",
+    "float": "double",
+    "Decimal": "double",
+    "Bool": "logical",
+    "XSDDate": "datetime",
+    "XSDDateTime": "datetime",
+    "XSDTime": "datetime",
+    "URI": "string",
+    "URIorCURIE": "string",
+    "Curie": "string",
+    "NCName": "string",
+    "NodeIdentifier": "string",
+    "ElementIdentifier": "string",
+}
+
+MATLAB_KEYWORDS = {
+    "arguments", "break", "case", "catch", "classdef", "continue", "else",
+    "elseif", "end", "enumeration", "events", "for", "function", "global",
+    "if", "methods", "otherwise", "parfor", "persistent", "properties",
+    "return", "spmd", "switch", "try", "while",
+}
+
+
+def matlab_identifier(name: str) -> str:
+    """Sanitize a name into a valid MATLAB identifier."""
+    ident = re.sub(r"[^0-9A-Za-z_]", "_", name)
+    ident = re.sub(r"_+", "_", ident).strip("_") or "x"
+    if ident[0].isdigit():
+        ident = "x" + ident
+    if ident.lower() in MATLAB_KEYWORDS:
+        ident += "_"
+    return ident
+
+
+def _wrap_comment(text: Optional[str], width: int = 66) -> List[str]:
+    if not text:
+        return []
+    words = " ".join(str(text).split()).split(" ")
+    lines: List[str] = []
+    current = ""
+    for word in words:
+        candidate = f"{current} {word}".strip()
+        if len(candidate) > width and current:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    return lines
+
+
+def _mstring(text: str) -> str:
+    """Escape text for inclusion in a double-quoted MATLAB string."""
+    return text.replace('"', '""')
+
+
+@dataclass
+class MatlabGenerator(Generator):
+    """Generate MATLAB classdef files from a LinkML schema."""
+
+    generatorname = os.path.basename(__file__)
+    generatorversion = __version__
+    valid_formats = ["matlab"]
+    uses_schemaloader = False
+    requires_metamodel = False
+
+    namespace: Optional[str] = None
+    class_style: str = "handle"  # "handle" | "value"
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.class_style not in ("handle", "value"):
+            raise ValueError(
+                f"class_style must be 'handle' or 'value', got {self.class_style!r}"
+            )
+        self.ns = matlab_identifier(
+            self.namespace or underscore(self.schemaview.schema.name)
+        ).lower()
+        self._env = Environment(
+            loader=FileSystemLoader(str(TEMPLATE_DIR)),
+            undefined=StrictUndefined,
+            trim_blocks=False,
+            lstrip_blocks=False,
+            keep_trailing_newline=True,
+        )
+
+    # ------------------------------------------------------------------ #
+    # Naming
+    # ------------------------------------------------------------------ #
+
+    def class_name(self, linkml_name: str) -> str:
+        return matlab_identifier(camelcase(linkml_name))
+
+    def slot_name(self, slot: SlotDefinition) -> str:
+        return matlab_identifier(underscore(slot.alias or slot.name))
+
+    @property
+    def runtime_ns(self) -> str:
+        return f"{self.ns}.runtime"
+
+    # ------------------------------------------------------------------ #
+    # Type mapping
+    # ------------------------------------------------------------------ #
+
+    def _resolve_type(self, range_name: Optional[str]) -> Dict[str, Any]:
+        """Map a slot range to a MATLAB type descriptor."""
+        sv = self.schemaview
+        if range_name is None:
+            range_name = sv.schema.default_range or "string"
+        if range_name in sv.all_classes():
+            return {
+                "mtype": f"{self.ns}.{self.class_name(range_name)}",
+                "kind": "class",
+            }
+        if range_name in sv.all_enums():
+            return {
+                "mtype": f"{self.ns}.{self.class_name(range_name)}",
+                "kind": "enum",
+            }
+        # Walk typeof chain until a builtin base is found.
+        seen = set()
+        current = range_name
+        while current and current not in seen:
+            seen.add(current)
+            type_def = sv.all_types().get(current)
+            if type_def is None:
+                break
+            if type_def.base and type_def.base in BASE_TYPE_MAP:
+                return {"mtype": BASE_TYPE_MAP[type_def.base], "kind": "primitive"}
+            current = type_def.typeof
+        # Unknown: leave the property untyped.
+        return {"mtype": None, "kind": "any"}
+
+    # ------------------------------------------------------------------ #
+    # Property declarations
+    # ------------------------------------------------------------------ #
+
+    def _property_decl(self, slot: SlotDefinition) -> Dict[str, Any]:
+        name = self.slot_name(slot)
+        tinfo = self._resolve_type(slot.range)
+        mtype = tinfo["mtype"]
+
+        validators: List[str] = []
+        if not slot.multivalued:
+            validators.append("mustBeScalarOrEmpty")
+        if slot.pattern and mtype == "string":
+            pattern = _mstring(str(slot.pattern))
+            validators.append(
+                f'{self.runtime_ns}.mustMatchPattern({name}, "{pattern}")'
+            )
+        if slot.minimum_value is not None and mtype in ("int64", "double"):
+            validators.append(
+                f"mustBeGreaterThanOrEqual({name}, {slot.minimum_value})"
+            )
+        if slot.maximum_value is not None and mtype in ("int64", "double"):
+            validators.append(
+                f"mustBeLessThanOrEqual({name}, {slot.maximum_value})"
+            )
+
+        if mtype is None:
+            decl = name
+            if validators and not slot.multivalued:
+                decl += " {mustBeScalarOrEmpty}"
+        else:
+            decl = f"{name} (1, :) {mtype}"
+            if validators:
+                decl += " {" + ", ".join(validators) + "}"
+            decl += f" = {mtype}.empty(1, 0)"
+
+        comment_lines = _wrap_comment(slot.description)
+        if slot.required or slot.identifier or slot.key:
+            comment_lines.append("(required)")
+
+        return {
+            "name": name,
+            "decl": decl,
+            "comment_lines": comment_lines,
+        }
+
+    # ------------------------------------------------------------------ #
+    # Rendering
+    # ------------------------------------------------------------------ #
+
+    def _render_class(self, cls: ClassDefinition) -> str:
+        sv = self.schemaview
+        name = self.class_name(cls.name)
+
+        if cls.is_a:
+            superclass = f"{self.ns}.{self.class_name(cls.is_a)}"
+            parent_slot_names = {
+                s.name for s in sv.class_induced_slots(cls.is_a)
+            }
+        else:
+            superclass = f"{self.runtime_ns}.Base"
+            parent_slot_names = set()
+
+        induced = sv.class_induced_slots(cls.name)
+        own_slots = [s for s in induced if s.name not in parent_slot_names]
+
+        required_names = [
+            self.slot_name(s)
+            for s in induced
+            if s.required or s.identifier or s.key
+        ]
+        if required_names:
+            required_literal = "[" + " ".join(f'"{n}"' for n in required_names) + "]"
+        else:
+            required_literal = "string.empty(1, 0)"
+
+        template = self._env.get_template("classdef.m.jinja2")
+        return template.render(
+            name=name,
+            linkml_name=cls.name,
+            full_name=f"{self.ns}.{name}",
+            abstract=bool(cls.abstract),
+            superclass=superclass,
+            description_lines=_wrap_comment(cls.description),
+            properties=[self._property_decl(s) for s in own_slots],
+            required_literal=required_literal,
+            runtime_ns=self.runtime_ns,
+            schema_name=sv.schema.name,
+            generator_version=__version__,
+        )
+
+    def _render_enum(self, enum: EnumDefinition) -> str:
+        name = self.class_name(enum.name)
+        members = []
+        used = set()
+        for pv_name, pv in enum.permissible_values.items():
+            ident = matlab_identifier(pv_name)
+            while ident in used:
+                ident += "_"
+            used.add(ident)
+            members.append({"identifier": ident, "text": _mstring(pv_name)})
+
+        template = self._env.get_template("enum.m.jinja2")
+        return template.render(
+            name=name,
+            linkml_name=enum.name,
+            description_lines=_wrap_comment(enum.description),
+            members=members,
+            schema_name=self.schemaview.schema.name,
+            generator_version=__version__,
+        )
+
+    def _render_generation_info(self) -> str:
+        schema = self.schemaview.schema
+        template = self._env.get_template("generationInfo.m.jinja2")
+        return template.render(
+            generator_version=__version__,
+            schema_name=schema.name or "",
+            schema_id=schema.id or "",
+            schema_version=schema.version or "",
+            class_style=self.class_style,
+            generated_on=datetime.datetime.now().isoformat(timespec="seconds"),
+        )
+
+    # ------------------------------------------------------------------ #
+    # Runtime embedding
+    # ------------------------------------------------------------------ #
+
+    def _embed_runtime(self, pkg_dir: Path) -> List[Path]:
+        runtime_dir = pkg_dir / "+runtime"
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+        written = []
+        for src in sorted(RUNTIME_DIR.glob("*.m")):
+            text = src.read_text()
+            text = text.replace(RUNTIME_TOKEN, f"{self.runtime_ns}.")
+            if self.class_style == "value":
+                text = text.replace("classdef Base < handle", "classdef Base")
+            dest = runtime_dir / src.name
+            dest.write_text(text)
+            written.append(dest)
+        return written
+
+    # ------------------------------------------------------------------ #
+    # Entry point
+    # ------------------------------------------------------------------ #
+
+    def serialize(self, directory: str = ".", **kwargs) -> str:
+        sv = self.schemaview
+        out_dir = Path(directory)
+        pkg_dir = out_dir / f"+{self.ns}"
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+
+        written: List[Path] = []
+
+        for cls in sv.all_classes().values():
+            if cls.mixin:
+                # Mixin slots are flattened into the classes that use them.
+                continue
+            path = pkg_dir / f"{self.class_name(cls.name)}.m"
+            path.write_text(self._render_class(cls))
+            written.append(path)
+
+        for enum in sv.all_enums().values():
+            path = pkg_dir / f"{self.class_name(enum.name)}.m"
+            path.write_text(self._render_enum(enum))
+            written.append(path)
+
+        info_path = pkg_dir / "generationInfo.m"
+        info_path.write_text(self._render_generation_info())
+        written.append(info_path)
+
+        written.extend(self._embed_runtime(pkg_dir))
+
+        lines = [f"Generated {len(written)} files in {pkg_dir}:"]
+        lines += [f"  {p.relative_to(out_dir)}" for p in written]
+        return "\n".join(lines)
