@@ -1,0 +1,2 @@
+[codespell]
+skip = .git,.venv,__pycache__,*.pyc,.pytest_cache,build

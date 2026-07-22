@@ -1,0 +1,77 @@
+name: Test code
+
+on:
+  push:
+    branches: main
+    paths-ignore:
+      - '*.md'
+      - '.github/**'
+
+  pull_request:
+    branches: main
+    paths-ignore:
+      - '*.md'
+
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-python:
+    name: Python generator tests (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Oldest supported (per pyproject requires-python) and a recent release
+        python-version: ['3.9', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package
+        run: pip install -e ".[dev]"
+
+      - name: Run pytest
+        run: pytest
+
+  test-matlab:
+    name: MATLAB runtime and generated-code tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install package
+        run: pip install .
+
+      # Generate the test-schema packages so MATLAB can exercise real
+      # generator output, not just the hand-written runtime fixtures
+      - name: Generate test packages
+        run: |
+          gen-matlab tests/data/personinfo.yaml -d build/generated
+          gen-matlab tests/data/refs.yaml -d build/generated
+
+      - name: Set up MATLAB
+        uses: matlab-actions/setup-matlab@v2
+        with:
+          release: latest
+          cache: true
+
+      - name: Run runtime tests
+        uses: matlab-actions/run-tests@v2
+        with:
+          select-by-folder: tests/matlab
+
+      - name: Smoke-test generated code
+        uses: matlab-actions/run-command@v2
+        with:
+          command: addpath("build/generated", "tools/ci"); generated_code_smoke

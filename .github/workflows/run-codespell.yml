@@ -1,0 +1,22 @@
+name: Run Codespell
+
+on:
+  push:
+    branches: main
+
+  pull_request:
+    branches: main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  codespell:
+    name: Run Codespell
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Reads skip/ignore settings from .codespellrc in the repository root
+      - uses: codespell-project/actions-codespell@v2
