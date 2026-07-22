@@ -159,6 +159,17 @@ class MatlabGenerator(Generator):
         return matlab_identifier(camelcase(linkml_name))
 
     def slot_name(self, slot: SlotDefinition) -> str:
+        """MATLAB property name for a slot (PascalCase, per MATLAB conventions)."""
+        # underscore() first so hyphenated/spaced slot names split into words
+        # that camelcase() can capitalize.
+        return matlab_identifier(camelcase(underscore(slot.alias or slot.name)))
+
+    def slot_data_name(self, slot: SlotDefinition) -> str:
+        """Struct/JSON field name for a slot: the sanitized LinkML slot name.
+
+        Kept distinct from the PascalCase property name so that serialized
+        data uses the schema's own slot names.
+        """
         return matlab_identifier(underscore(slot.alias or slot.name))
 
     @property
@@ -274,6 +285,21 @@ class MatlabGenerator(Generator):
         else:
             required_literal = "string.empty(1, 0)"
 
+        # Property-name -> LinkML slot-name map over *all* induced slots, so
+        # the runtime can serialize with the schema's own slot names. Emitted
+        # as an overridden static method (MATLAB forbids redefining a
+        # superclass Constant property), so each class carries the full map.
+        slot_map = [
+            (self.slot_name(s), self.slot_data_name(s)) for s in induced
+        ]
+        if slot_map:
+            entries = ", ...\n                ".join(
+                f'"{prop}", "{slot}"' for prop, slot in slot_map
+            )
+            slot_names_literal = f"struct( ...\n                {entries})"
+        else:
+            slot_names_literal = "struct()"
+
         template = self._env.get_template("classdef.m.jinja2")
         return template.render(
             name=name,
@@ -284,6 +310,8 @@ class MatlabGenerator(Generator):
             description_lines=_wrap_comment(cls.description),
             properties=[self._property_decl(s) for s in own_slots],
             required_literal=required_literal,
+            slot_names_literal=slot_names_literal,
+            class_style=self.class_style,
             runtime_ns=self.runtime_ns,
             schema_name=sv.schema.name,
             generator_version=__version__,
@@ -334,7 +362,11 @@ class MatlabGenerator(Generator):
             text = src.read_text()
             text = text.replace(RUNTIME_TOKEN, f"{self.runtime_ns}.")
             if self.class_style == "value":
-                text = text.replace("classdef Base < handle", "classdef Base")
+                # matlab.mixin.SetGet is a handle mixin, so value-style
+                # output drops it and Base becomes a plain value class.
+                text = text.replace(
+                    "classdef Base < matlab.mixin.SetGet", "classdef Base"
+                )
             dest = runtime_dir / src.name
             dest.write_text(text)
             written.append(dest)
