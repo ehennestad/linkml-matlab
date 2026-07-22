@@ -263,14 +263,19 @@ class MatlabGenerator(Generator):
         sv = self.schemaview
         name = self.class_name(cls.name)
 
-        if cls.is_a:
-            superclass = f"{self.ns}.{self.class_name(cls.is_a)}"
-            parent_slot_names = {
-                s.name for s in sv.class_induced_slots(cls.is_a)
+        # Superclasses: is_a parent first, then mixins via MATLAB multiple
+        # inheritance. Mixin slots are inherited, not flattened, so that a
+        # class using a mixin is-a instance of the mixin type.
+        supers: List[str] = []
+        parent_slot_names = set()
+        for parent in ([cls.is_a] if cls.is_a else []) + list(cls.mixins or []):
+            supers.append(f"{self.ns}.{self.class_name(parent)}")
+            parent_slot_names |= {
+                s.name for s in sv.class_induced_slots(parent)
             }
-        else:
-            superclass = f"{self.runtime_ns}.Base"
-            parent_slot_names = set()
+        if not supers:
+            supers = [f"{self.runtime_ns}.Base"]
+        superclass = " & ".join(supers)
 
         induced = sv.class_induced_slots(cls.name)
         own_slots = [s for s in induced if s.name not in parent_slot_names]
@@ -285,32 +290,42 @@ class MatlabGenerator(Generator):
         else:
             required_literal = "string.empty(1, 0)"
 
-        # Property-name -> LinkML slot-name map over *all* induced slots, so
-        # the runtime can serialize with the schema's own slot names. Emitted
-        # as an overridden static method (MATLAB forbids redefining a
-        # superclass Constant property), so each class carries the full map.
-        slot_map = [
-            (self.slot_name(s), self.slot_data_name(s)) for s in induced
-        ]
-        if slot_map:
-            entries = ", ...\n                ".join(
-                f'"{prop}", "{slot}"' for prop, slot in slot_map
+        # Per-property slot metadata over *all* induced slots, so the runtime
+        # can serialize with the schema's own slot names, emit multivalued
+        # slots as JSON arrays, and treat non-inlined class ranges as
+        # identifier references. Emitted as overridden static methods (MATLAB
+        # forbids redefining a superclass Constant property), so each class
+        # carries its full metadata.
+        slot_info_lines = []
+        for s in induced:
+            tinfo = self._resolve_type(s.range)
+            is_reference = tinfo["kind"] == "class" and not sv.is_inlined(s)
+            slot_info_lines.append(
+                f'map.{self.slot_name(s)} = struct('
+                f'"slot", "{self.slot_data_name(s)}", '
+                f'"multivalued", {"true" if s.multivalued else "false"}, '
+                f'"reference", {"true" if is_reference else "false"});'
             )
-            slot_names_literal = f"struct( ...\n                {entries})"
-        else:
-            slot_names_literal = "struct()"
+
+        identifier_property = ""
+        for s in induced:
+            if s.identifier or s.key:
+                identifier_property = self.slot_name(s)
+                break
 
         template = self._env.get_template("classdef.m.jinja2")
         return template.render(
             name=name,
             linkml_name=cls.name,
             full_name=f"{self.ns}.{name}",
-            abstract=bool(cls.abstract),
+            # Mixins are abstract: they only exist to be inherited from.
+            abstract=bool(cls.abstract or cls.mixin),
             superclass=superclass,
             description_lines=_wrap_comment(cls.description),
             properties=[self._property_decl(s) for s in own_slots],
             required_literal=required_literal,
-            slot_names_literal=slot_names_literal,
+            slot_info_lines=slot_info_lines,
+            identifier_property=identifier_property,
             class_style=self.class_style,
             runtime_ns=self.runtime_ns,
             schema_name=sv.schema.name,
@@ -376,8 +391,27 @@ class MatlabGenerator(Generator):
     # Entry point
     # ------------------------------------------------------------------ #
 
+    def _check_value_style_references(self) -> None:
+        """Reject value-style output for schemas with reference slots.
+
+        Reference resolution wires multiple properties to the *same* object,
+        which value semantics cannot express (every assignment copies).
+        """
+        sv = self.schemaview
+        for cls in sv.all_classes().values():
+            for s in sv.class_induced_slots(cls.name):
+                if s.range in sv.all_classes() and not sv.is_inlined(s):
+                    raise ValueError(
+                        f"Slot '{s.name}' on class '{cls.name}' is a "
+                        "non-inlined reference, which requires handle "
+                        "semantics to resolve to shared objects. Use "
+                        "class_style='handle', or mark the slot inlined."
+                    )
+
     def serialize(self, directory: str = ".", **kwargs) -> str:
         sv = self.schemaview
+        if self.class_style == "value":
+            self._check_value_style_references()
         out_dir = Path(directory)
         pkg_dir = namespace_dir(out_dir, self.ns)
         pkg_dir.mkdir(parents=True, exist_ok=True)
@@ -385,9 +419,6 @@ class MatlabGenerator(Generator):
         written: List[Path] = []
 
         for cls in sv.all_classes().values():
-            if cls.mixin:
-                # Mixin slots are flattened into the classes that use them.
-                continue
             path = pkg_dir / f"{self.class_name(cls.name)}.m"
             path.write_text(self._render_class(cls))
             written.append(path)

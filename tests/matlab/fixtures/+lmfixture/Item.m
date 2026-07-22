@@ -12,7 +12,6 @@ classdef Item < linkml_runtime.Base
             arguments
                 propValues.?lmfixture.Item
             end
-            obj = obj@linkml_runtime.Base();
             obj.set(propValues);
         end
     end
@@ -22,11 +21,15 @@ classdef Item < linkml_runtime.Base
             names = ["Id"];
         end
 
-        function map = slotNames()
-            map = struct( ...
-                "Id", "id", ...
-                "Count", "count", ...
-                "Tags", "tags");
+        function map = slotInfo()
+            map = struct();
+            map.Id = struct("slot", "id", "multivalued", false, "reference", false);
+            map.Count = struct("slot", "count", "multivalued", false, "reference", false);
+            map.Tags = struct("slot", "tags", "multivalued", true, "reference", false);
+        end
+
+        function name = identifierProperty()
+            name = "Id";
         end
     end
 end

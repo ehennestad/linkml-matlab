@@ -18,10 +18,11 @@ classdef {% if abstract %}(Abstract) {% endif %}{{ name }} < {{ superclass }}
 {% endif %}
     methods
         function obj = {{ name }}(propValues)
+            % Superclass constructors are implicit: all take zero arguments,
+            % and explicit calls do not compose with multiple inheritance.
             arguments
                 propValues.?{{ full_name }}
             end
-            obj = obj@{{ superclass }}();
 {%- if class_style == "handle" %}
             obj.set(propValues);
 {%- else %}
@@ -48,9 +49,17 @@ classdef {% if abstract %}(Abstract) {% endif %}{{ name }} < {{ superclass }}
             names = {{ required_literal }};
         end
 
-        function map = slotNames()
-            %SLOTNAMES MATLAB property name -> LinkML slot name.
-            map = {{ slot_names_literal }};
+        function map = slotInfo()
+            %SLOTINFO Per-property LinkML slot metadata.
+            map = struct();
+{%- for line in slot_info_lines %}
+            {{ line }}
+{%- endfor %}
+        end
+
+        function name = identifierProperty()
+            %IDENTIFIERPROPERTY Property acting as the LinkML identifier.
+            name = "{{ identifier_property }}";
         end
     end
 end

@@ -18,15 +18,22 @@ classes:
       - id
       - name
 
+  HasAliases:
+    mixin: true
+    description: Mixin providing alternative names.
+    slots:
+      - aliases
+
   Person:
     is_a: NamedThing
+    mixins:
+      - HasAliases
     description: A person, living or dead.
     slots:
       - age
       - email
       - birth_date
       - status
-      - aliases
       - current_address
       - pets
 

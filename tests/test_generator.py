@@ -13,6 +13,7 @@ from linkml_matlab.generator import (
 )
 
 SCHEMA = str(Path(__file__).parent / "data" / "personinfo.yaml")
+REFS_SCHEMA = str(Path(__file__).parent / "data" / "refs.yaml")
 
 
 @pytest.fixture(scope="module")
@@ -32,12 +33,14 @@ def value_output(tmp_path_factory):
 def test_expected_files(handle_output):
     for rel in [
         "NamedThing.m",
+        "HasAliases.m",
         "Person.m",
         "Pet.m",
         "Address.m",
         "PersonStatus.m",
         "generationInfo.m",
         "+runtime/Base.m",
+        "+runtime/DeserializationContext.m",
         "+runtime/mustMatchPattern.m",
     ]:
         assert (handle_output / rel).is_file(), f"missing {rel}"
@@ -46,8 +49,20 @@ def test_expected_files(handle_output):
 def test_inheritance(handle_output):
     person = (handle_output / "Person.m").read_text()
     named_thing = (handle_output / "NamedThing.m").read_text()
-    assert "classdef Person < personinfo.NamedThing" in person
+    assert (
+        "classdef Person < personinfo.NamedThing & personinfo.HasAliases"
+        in person
+    )
     assert "classdef (Abstract) NamedThing < personinfo.runtime.Base" in named_thing
+
+
+def test_mixin_generated_as_abstract_superclass(handle_output):
+    mixin = (handle_output / "HasAliases.m").read_text()
+    assert "classdef (Abstract) HasAliases < personinfo.runtime.Base" in mixin
+    assert "Aliases (1, :) string" in mixin
+    # Mixin slots are inherited, not flattened into the using class.
+    person = (handle_output / "Person.m").read_text()
+    assert "Aliases (1, :) string" not in person
 
 
 def test_inherited_slots_not_redeclared(handle_output):
@@ -81,7 +96,6 @@ def test_constructor_arguments_block(handle_output):
     person = (handle_output / "Person.m").read_text()
     assert "function obj = Person(propValues)" in person
     assert "propValues.?personinfo.Person" in person
-    assert "obj = obj@personinfo.NamedThing();" in person
     assert "obj.set(propValues);" in person
 
 
@@ -93,16 +107,59 @@ def test_value_style_constructor_assigns_in_loop(value_output):
     assert "obj.(propName) = propValues.(propName);" in person
 
 
-def test_slot_name_map(handle_output):
+def test_slot_info(handle_output):
     person = (handle_output / "Person.m").read_text()
     # Own slots are remapped to PascalCase...
-    assert '"BirthDate", "birth_date"' in person
-    assert '"CurrentAddress", "current_address"' in person
-    # ...and inherited slots appear too, since Constant properties shadow
-    # rather than merge along the hierarchy.
-    assert '"Id", "id"' in person
+    assert (
+        'map.BirthDate = struct("slot", "birth_date", '
+        '"multivalued", false, "reference", false);' in person
+    )
+    assert (
+        'map.Pets = struct("slot", "pets", '
+        '"multivalued", true, "reference", false);' in person
+    )
+    # ...and inherited slots appear too, since each class carries its full
+    # metadata (static methods shadow rather than merge along the hierarchy).
+    assert 'map.Id = struct("slot", "id"' in person
+    assert 'map.Aliases = struct("slot", "aliases"' in person
     address = (handle_output / "Address.m").read_text()
-    assert '"Street", "street"' in address
+    assert 'map.Street = struct("slot", "street"' in address
+
+
+def test_identifier_property(handle_output):
+    person = (handle_output / "Person.m").read_text()
+    assert 'name = "Id";' in person
+    address = (handle_output / "Address.m").read_text()
+    assert 'name = "";' in address
+
+
+def test_reference_slots(tmp_path):
+    MatlabGenerator(REFS_SCHEMA).serialize(directory=str(tmp_path))
+    person = (tmp_path / "+refs" / "Person.m").read_text()
+    # Non-inlined class ranges keep object-typed properties...
+    assert "BestFriend (1, :) refs.Person {mustBeScalarOrEmpty}" in person
+    assert "Knows (1, :) refs.Person" in person
+    # ...but are flagged as references for identifier (de)serialization.
+    assert (
+        'map.BestFriend = struct("slot", "best_friend", '
+        '"multivalued", false, "reference", true);' in person
+    )
+    assert (
+        'map.Knows = struct("slot", "knows", '
+        '"multivalued", true, "reference", true);' in person
+    )
+    registry = (tmp_path / "+refs" / "Registry.m").read_text()
+    assert (
+        'map.People = struct("slot", "people", '
+        '"multivalued", true, "reference", false);' in registry
+    )
+
+
+def test_value_style_rejects_reference_slots(tmp_path):
+    with pytest.raises(ValueError, match="non-inlined reference"):
+        MatlabGenerator(REFS_SCHEMA, class_style="value").serialize(
+            directory=str(tmp_path)
+        )
 
 
 def test_enum_members(handle_output):
