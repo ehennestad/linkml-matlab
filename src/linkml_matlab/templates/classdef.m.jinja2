@@ -16,13 +16,19 @@ classdef {% if abstract %}(Abstract) {% endif %}{{ name }} < {{ superclass }}
 {%- endfor %}
     end
 {% endif %}
-    properties (Constant, Hidden)
-        RequiredProperties = {{ required_literal }}
-    end
-
     methods
-        function obj = {{ name }}(varargin)
-            obj = obj@{{ superclass }}(varargin{:});
+        function obj = {{ name }}(propValues)
+            arguments
+                propValues.?{{ full_name }}
+            end
+            obj = obj@{{ superclass }}();
+{%- if class_style == "handle" %}
+            obj.set(propValues);
+{%- else %}
+            for propName = string(fieldnames(propValues))'
+                obj.(propName) = propValues.(propName);
+            end
+{%- endif %}
         end
     end
 
@@ -33,6 +39,18 @@ classdef {% if abstract %}(Abstract) {% endif %}{{ name }} < {{ superclass }}
 
         function obj = fromJson(txt)
             obj = {{ runtime_ns }}.Base.fromJson("{{ full_name }}", txt);
+        end
+    end
+
+    methods (Static, Hidden)
+        function names = requiredProperties()
+            %REQUIREDPROPERTIES Names of required properties (slots).
+            names = {{ required_literal }};
+        end
+
+        function map = slotNames()
+            %SLOTNAMES MATLAB property name -> LinkML slot name.
+            map = {{ slot_names_literal }};
         end
     end
 end
