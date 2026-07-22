@@ -1,6 +1,7 @@
 """MATLAB class generator for LinkML schemas.
 
-Generates a MATLAB namespace (package) folder ``+<namespace>/`` containing:
+Generates a MATLAB namespace (package) folder ``+<namespace>/`` containing
+(a dotted namespace such as ``nansen.metadata`` nests one folder per level):
 
 * one ``classdef`` file per LinkML class (inheriting along ``is_a``),
 * one enumeration classdef per LinkML enum (with the original permissible-
@@ -78,6 +79,25 @@ def matlab_identifier(name: str) -> str:
     return ident
 
 
+def matlab_namespace(name: str) -> str:
+    """Sanitize a dotted MATLAB namespace, e.g. ``nansen.metadata``.
+
+    Each dot-separated segment is sanitized independently so that the dots,
+    which separate MATLAB package levels, survive.
+    """
+    segments = [seg for seg in str(name).split(".") if seg.strip()]
+    if not segments:
+        segments = [name]
+    return ".".join(matlab_identifier(seg).lower() for seg in segments)
+
+
+def namespace_dir(root: Path, namespace: str) -> Path:
+    """Map a dotted namespace onto its nested ``+pkg`` folder chain."""
+    for segment in namespace.split("."):
+        root = root / f"+{segment}"
+    return root
+
+
 def _wrap_comment(text: Optional[str], width: int = 66) -> List[str]:
     if not text:
         return []
@@ -120,9 +140,9 @@ class MatlabGenerator(Generator):
             raise ValueError(
                 f"class_style must be 'handle' or 'value', got {self.class_style!r}"
             )
-        self.ns = matlab_identifier(
+        self.ns = matlab_namespace(
             self.namespace or underscore(self.schemaview.schema.name)
-        ).lower()
+        )
         self._env = Environment(
             loader=FileSystemLoader(str(TEMPLATE_DIR)),
             undefined=StrictUndefined,
@@ -327,7 +347,7 @@ class MatlabGenerator(Generator):
     def serialize(self, directory: str = ".", **kwargs) -> str:
         sv = self.schemaview
         out_dir = Path(directory)
-        pkg_dir = out_dir / f"+{self.ns}"
+        pkg_dir = namespace_dir(out_dir, self.ns)
         pkg_dir.mkdir(parents=True, exist_ok=True)
 
         written: List[Path] = []

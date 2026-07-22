@@ -6,7 +6,11 @@ import pytest
 from click.testing import CliRunner
 
 from linkml_matlab.cli import cli
-from linkml_matlab.generator import MatlabGenerator, matlab_identifier
+from linkml_matlab.generator import (
+    MatlabGenerator,
+    matlab_identifier,
+    matlab_namespace,
+)
 
 SCHEMA = str(Path(__file__).parent / "data" / "personinfo.yaml")
 
@@ -117,6 +121,26 @@ def test_cli(tmp_path):
     base = (tmp_path / "+pinfo" / "+runtime" / "Base.m").read_text()
     assert "pinfo.runtime." in base
     assert "< handle" not in base
+
+
+def test_dotted_namespace_nests_package_folders(tmp_path):
+    MatlabGenerator(SCHEMA, namespace="nansen.Metadata").serialize(
+        directory=str(tmp_path)
+    )
+    pkg = tmp_path / "+nansen" / "+metadata"
+    assert (pkg / "Person.m").is_file()
+    assert (pkg / "+runtime" / "Base.m").is_file()
+    person = (pkg / "Person.m").read_text()
+    # Cross-references must be fully qualified from the path root, since
+    # MATLAB does not resolve package names relative to an inner package.
+    assert "classdef Person < nansen.metadata.NamedThing" in person
+    assert 'nansen.metadata.runtime.Base.fromJson("nansen.metadata.Person", txt)' in person
+
+
+def test_matlab_namespace():
+    assert matlab_namespace("nansen.metadata") == "nansen.metadata"
+    assert matlab_namespace("My Pkg.Sub-Pkg") == "my_pkg.sub_pkg"
+    assert matlab_namespace("personinfo") == "personinfo"
 
 
 def test_matlab_identifier():

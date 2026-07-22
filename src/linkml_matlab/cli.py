@@ -12,14 +12,15 @@ from linkml_matlab.generator import MatlabGenerator, __version__
     "-d",
     default=".",
     show_default=True,
-    help="Directory in which the +<namespace> package folder is created.",
+    help="Directory in which the +<namespace> package folder chain is created.",
 )
 @click.option(
     "--namespace",
     "-n",
     default=None,
-    help="MATLAB namespace (package) name. Defaults to the schema name, "
-    "sanitized and lowercased.",
+    help="MATLAB namespace (package) name. Dotted names such as "
+    "'nansen.metadata' create nested package folders. Defaults to the "
+    "schema name, sanitized and lowercased.",
 )
 @click.option(
     "--class-style",
