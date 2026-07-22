@@ -1,0 +1,43 @@
+id: https://example.org/refs
+name: refs
+version: 0.1.0
+description: Test schema exercising non-inlined (identifier reference) slots.
+prefixes:
+  linkml: https://w3id.org/linkml/
+  refs: https://example.org/refs/
+default_prefix: refs
+default_range: string
+imports:
+  - linkml:types
+
+classes:
+  Registry:
+    tree_root: true
+    description: Root container holding all people.
+    slots:
+      - people
+
+  Person:
+    description: A person that can reference other people by identifier.
+    slots:
+      - id
+      - name
+      - best_friend
+      - knows
+
+slots:
+  people:
+    range: Person
+    multivalued: true
+    inlined: true
+    inlined_as_list: true
+  id:
+    identifier: true
+  name: {}
+  best_friend:
+    description: Non-inlined single-valued reference.
+    range: Person
+  knows:
+    description: Non-inlined multivalued reference.
+    range: Person
+    multivalued: true

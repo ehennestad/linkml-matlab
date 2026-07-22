@@ -45,6 +45,38 @@ classdef RuntimeTest < matlab.unittest.TestCase
             testCase.verifyEqual(back.Tags, item.Tags);
         end
 
+        function multivaluedSerializesAsJsonArray(testCase)
+            % A single-element multivalued slot must still be a JSON array.
+            item = lmfixture.Item(Id="I:1", Tags="only");
+            txt = item.toJson(PrettyPrint=false);
+            testCase.verifySubstring(txt, '"tags":["only"]');
+        end
+
+        function referenceRoundTrip(testCase)
+            items = [lmfixture.Item(Id="I:1"), lmfixture.Item(Id="I:2")];
+            box = lmfixture.Box(Id="B:1", Items=items, FavoriteItem=items(2));
+            txt = box.toJson();
+            % The reference serializes as the identifier, not the object.
+            raw = jsondecode(txt);
+            testCase.verifyEqual(string(raw.favorite_item), "I:2");
+            % On load the reference resolves to the same handle as the
+            % inlined object, rebuilding the object graph.
+            back = linkml_runtime.Base.fromJson('lmfixture.Box', txt);
+            testCase.verifyTrue(back.FavoriteItem == back.Items(2));
+        end
+
+        function missingIdentifierErrors(testCase)
+            box = lmfixture.Box(Id="B:1", FavoriteItem=lmfixture.Item());
+            testCase.verifyError(@() box.toJson(), "linkml:MissingIdentifier");
+        end
+
+        function unresolvedReferenceErrors(testCase)
+            s = struct("id", "B:1", "favorite_item", "I:404");
+            testCase.verifyError( ...
+                @() linkml_runtime.Base.fromStruct('lmfixture.Box', s), ...
+                "linkml:UnresolvedReference");
+        end
+
         function fromStructAcceptsPropertyNames(testCase)
             s = struct("Id", "I:4", "Count", 2);
             item = linkml_runtime.Base.fromStruct('lmfixture.Item', s);
